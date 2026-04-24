@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SKU花费聚合工具</title>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+  <style>
+    body {
+      font-family: Arial, "Microsoft YaHei", sans-serif;
+      background: #f5f7fb;
+      margin: 0;
+      padding: 24px;
+      color: #222;
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+
+    h1 {
+      margin-bottom: 8px;
+    }
+
+    .desc {
+      color: #666;
+      margin-bottom: 20px;
+    }
+
+    .card {
+      background: #fff;
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 18px;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.06);
+    }
+
+    .upload-group {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+    }
+
+    label {
+      font-weight: bold;
+      display: block;
+      margin-bottom: 6px;
+    }
+
+    input[type="file"] {
+      width: 100%;
+      padding: 8px;
+      background: #fafafa;
+      border: 1px solid #ddd;
+      border-radius: 8px;
+    }
+
+    button {
+      background: #1677ff;
+      color: white;
+      border: none;
+      padding: 12px 18px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 15px;
+      margin-right: 10px;
+    }
+
+    button:hover {
+      background: #0f5fd6;
+    }
+
+    button.secondary {
+      background: #19a974;
+    }
+
+    button.secondary:hover {
+      background: #14885d;
+    }
+
+    .status {
+      margin-top: 10px;
+      color: #444;
+      white-space: pre-line;
+    }
+
+    .section-title {
+      margin-top: 8px;
+      margin-bottom: 12px;
+      font-size: 18px;
+      font-weight: bold;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      margin-top: 10px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: white;
+    }
+
+    th, td {
+      border: 1px solid #ddd;
+      padding: 8px 10px;
+      text-align: left;
+      font-size: 14px;
+    }
+
+    th {
+      background: #f0f4f8;
+    }
+
+    .small-note {
+      color: #888;
+      font-size: 13px;
+      margin-top: 8px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+    }
+
+    @media (max-width: 900px) {
+      .grid-2 {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .error {
+      color: #d93025;
+      font-weight: bold;
+    }
+
+    .success {
+      color: #188038;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>SKU 花费聚合工具</h1>
+    <div class="desc">
+      上传三张表后，系统会根据表1映射 SKU，分别生成 AWIN 和 TT 的 SKU+花费汇总结果。
+    </div>
+
+    <div class="card">
+      <div class="section-title">上传文件</div>
+      <div class="upload-group">
+        <div>
+          <label>表1：全站订单表（列名：Id / Lineitem sku）</label>
+          <input type="file" id="file1" accept=".xlsx,.xls,.csv" />
+        </div>
+        <div>
+          <label>表2：AWIN订单表（列名：extra / commission / network_fee）</label>
+          <input type="file" id="file2" accept=".xlsx,.xls,.csv" />
+        </div>
+        <div>
+          <label>表3：TT订单表（列名：Status / Characteristic / cost）</label>
+          <input type="file" id="file3" accept=".xlsx,.xls,.csv" />
+        </div>
+      </div>
+
+      <div style="margin-top:16px;">
+        <button onclick="processFiles()">开始处理</button>
+        <button class="secondary" onclick="downloadExcel()">下载结果Excel</button>
+      </div>
+
+      <div id="status" class="status"></div>
+      <div class="small-note">
+        导出 Excel 仅包含两个 sheet：AWIN汇总、TT汇总。未匹配数据会显示在页面中。
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="section-title">AWIN 汇总结果</div>
+        <div id="awinResult"></div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">TT 汇总结果</div>
+        <div id="ttResult"></div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="section-title">AWIN 未匹配数据</div>
+        <div id="awinUnmatched"></div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">TT 未匹配数据</div>
+        <div id="ttUnmatched"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let awinSummaryData = [];
+    let ttSummaryData = [];
+    let awinUnmatchedData = [];
+    let ttUnmatchedData = [];
+
+    async function readFile(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = function(e) {
+          try {
+            const data = new Uint8Array(e.target.result);
+            const workbook = XLSX.read(data, { type: "array" });
+            const firstSheetName = workbook.SheetNames[0];
+            const worksheet = workbook.Sheets[firstSheetName];
+            const jsonData = XLSX.utils.sheet_to_json(worksheet, { defval: "" });
+            resolve(jsonData);
+          } catch (err) {
+            reject(err);
+          }
+        };
+        reader.onerror = reject;
+        reader.readAsArrayBuffer(file);
+      });
+    }
+
+    function normalizeValue(val) {
+      return String(val ?? "").trim();
+    }
+
+    function toNumber(val) {
+      if (val === null || val === undefined || val === "") return 0;
+      const cleaned = String(val).replace(/,/g, "").trim();
+      const num = parseFloat(cleaned);
+      return isNaN(num) ? 0 : num;
+    }
+
+    function cleanSku(sku) {
+      let s = normalizeValue(sku);
+      s = s.replace(/B34/g, "");
+      s = s.replace(/B35/g, "");
+      s = s.replace(/UK/g, "");
+      s = s.replace(/\s+/g, " ").trim();
+      return s;
+    }
+
+    function validateColumns(data, requiredCols, tableName) {
+      if (!data || data.length === 0) {
+        throw new Error(`${tableName} 为空，或第一张sheet没有数据。`);
+      }
+
+      const firstRow = data[0];
+      const cols = Object.keys(firstRow);
+      const missing = requiredCols.filter(col => !cols.includes(col));
+
+      if (missing.length > 0) {
+        throw new Error(`${tableName} 缺少列：${missing.join(", ")}`);
+      }
+    }
+
+    function buildIdToSkuMap(table1) {
+      const map = new Map();
+      table1.forEach(row => {
+        const id = normalizeValue(row["Id"]);
+        const sku = normalizeValue(row["Lineitem sku"]);
+        if (id) {
+          map.set(id, sku);
+        }
+      });
+      return map;
+    }
+
+    function processAwin(table2, idToSkuMap) {
+      const grouped = new Map();
+      const unmatched = [];
+
+      table2.forEach((row, index) => {
+        const extra = normalizeValue(row["extra"]);
+        const commission = toNumber(row["commission"]);
+        const networkFee = toNumber(row["network_fee"]);
+        const totalCost = commission + networkFee;
+
+        const rawSku = idToSkuMap.get(extra);
+
+        if (!rawSku) {
+          unmatched.push({
+            row_number: index + 2,
+            extra: extra,
+            commission: commission,
+            network_fee: networkFee,
+            total_cost: totalCost,
+            reason: "未在表1中匹配到 Id"
+          });
+          return;
+        }
+
+        const cleanedSku = cleanSku(rawSku);
+
+        if (!cleanedSku) {
+          unmatched.push({
+            row_number: index + 2,
+            extra: extra,
+            matched_sku: rawSku,
+            cleaned_sku: cleanedSku,
+            commission: commission,
+            network_fee: networkFee,
+            total_cost: totalCost,
+            reason: "SKU 清洗后为空"
+          });
+          return;
+        }
+
+        grouped.set(cleanedSku, (grouped.get(cleanedSku) || 0) + totalCost);
+      });
+
+      const summary = Array.from(grouped.entries()).map(([sku, total]) => ({
+        "Lineitem sku": sku,
+        "总花费": Number(total.toFixed(2))
+      }));
+
+      summary.sort((a, b) => b["总花费"] - a["总花费"]);
+
+      return { summary, unmatched };
+    }
+
+    function processTT(table3, idToSkuMap) {
+      const grouped = new Map();
+      const unmatched = [];
+      const validStatus = new Set(["Under evaluation", "Accepted"]);
+
+      table3.forEach((row, index) => {
+        const status = normalizeValue(row["Status"]);
+        if (!validStatus.has(status)) return;
+
+        const characteristic = normalizeValue(row["Characteristic"]);
+        const cost = toNumber(row["cost"]);
+        const rawSku = idToSkuMap.get(characteristic);
+
+        if (!rawSku) {
+          unmatched.push({
+            row_number: index + 2,
+            Status: status,
+            Characteristic: characteristic,
+            cost: cost,
+            reason: "未在表1中匹配到 Id"
+          });
+          return;
+        }
+
+        const cleanedSku = cleanSku(rawSku);
+
+        if (!cleanedSku) {
+          unmatched.push({
+            row_number: index + 2,
+            Status: status,
+            Characteristic: characteristic,
+            matched_sku: rawSku,
+            cleaned_sku: cleanedSku,
+            cost: cost,
+            reason: "SKU 清洗后为空"
+          });
+          return;
+        }
+
+        grouped.set(cleanedSku, (grouped.get(cleanedSku) || 0) + cost);
+      });
+
+      const summary = Array.from(grouped.entries()).map(([sku, total]) => ({
+        "Lineitem sku": sku,
+        "Cost": Number(total.toFixed(2))
+      }));
+
+      summary.sort((a, b) => b["Cost"] - a["Cost"]);
+
+      return { summary, unmatched };
+    }
+
+    function renderTable(containerId, data) {
+      const container = document.getElementById(containerId);
+
+      if (!data || data.length === 0) {
+        container.innerHTML = "<div class='small-note'>暂无数据</div>";
+        return;
+      }
+
+      const headers = Object.keys(data[0]);
+      let html = "<div class='table-wrap'><table><thead><tr>";
+      headers.forEach(h => {
+        html += `<th>${escapeHtml(h)}</th>`;
+      });
+      html += "</tr></thead><tbody>";
+
+      data.forEach(row => {
+        html += "<tr>";
+        headers.forEach(h => {
+          html += `<td>${escapeHtml(row[h])}</td>`;
+        });
+        html += "</tr>";
+      });
+
+      html += "</tbody></table></div>";
+      container.innerHTML = html;
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    async function processFiles() {
+      const statusEl = document.getElementById("status");
+      statusEl.innerHTML = "正在读取文件，请稍候...";
+
+      try {
+        const file1 = document.getElementById("file1").files[0];
+        const file2 = document.getElementById("file2").files[0];
+        const file3 = document.getElementById("file3").files[0];
+
+        if (!file1 || !file2 || !file3) {
+          throw new Error("请先选择三张表。");
+        }
+
+        const [table1, table2, table3] = await Promise.all([
+          readFile(file1),
+          readFile(file2),
+          readFile(file3)
+        ]);
+
+        validateColumns(table1, ["Id", "Lineitem sku"], "表1");
+        validateColumns(table2, ["extra", "commission", "network_fee"], "表2");
+        validateColumns(table3, ["Status", "Characteristic", "cost"], "表3");
+
+        const idToSkuMap = buildIdToSkuMap(table1);
+
+        const awinResult = processAwin(table2, idToSkuMap);
+        const ttResult = processTT(table3, idToSkuMap);
+
+        awinSummaryData = awinResult.summary;
+        ttSummaryData = ttResult.summary;
+        awinUnmatchedData = awinResult.unmatched;
+        ttUnmatchedData = ttResult.unmatched;
+
+        renderTable("awinResult", awinSummaryData);
+        renderTable("ttResult", ttSummaryData);
+        renderTable("awinUnmatched", awinUnmatchedData);
+        renderTable("ttUnmatched", ttUnmatchedData);
+
+        statusEl.innerHTML = `
+<span class="success">处理完成</span>
+AWIN 汇总行数：${awinSummaryData.length}
+TT 汇总行数：${ttSummaryData.length}
+AWIN 未匹配行数：${awinUnmatchedData.length}
+TT 未匹配行数：${ttUnmatchedData.length}
+        `;
+      } catch (err) {
+        console.error(err);
+        statusEl.innerHTML = `<span class="error">处理失败：${escapeHtml(err.message || err)}</span>`;
+      }
+    }
+
+    function downloadExcel() {
+      const statusEl = document.getElementById("status");
+
+      if (!awinSummaryData.length && !ttSummaryData.length) {
+        statusEl.innerHTML = `<span class="error">请先处理数据，再下载 Excel。</span>`;
+        return;
+      }
+
+      const wb = XLSX.utils.book_new();
+
+      const ws1 = XLSX.utils.json_to_sheet(awinSummaryData.length ? awinSummaryData : [{ "Lineitem sku": "", "总花费": "" }]);
+      const ws2 = XLSX.utils.json_to_sheet(ttSummaryData.length ? ttSummaryData : [{ "Lineitem sku": "", "Cost": "" }]);
+
+      XLSX.utils.book_append_sheet(wb, ws1, "AWIN汇总");
+      XLSX.utils.book_append_sheet(wb, ws2, "TT汇总");
+
+      XLSX.writeFile(wb, "SKU花费汇总结果.xlsx");
+
+      statusEl.innerHTML += `\n<span class="success">Excel 已导出。</span>`;
+    }
+  </script>
+</body>
+</html>
